@@ -1,0 +1,148 @@
+-- Mop and trash bag. Everything is computed on the server from the player's real position:
+-- clients only press the tool button (Tool.Activated replicates), they never report progress.
+local Players = game:GetService("Players")
+local ServerStorage = game:GetService("ServerStorage")
+local Sfx = require(game:GetService("ReplicatedStorage").Shared.Sfx)
+
+local CleaningService = {}
+
+local MOP_RATE = 45 -- dirt per second (stains start at 100)
+local MOP_REACH = 2.5 -- studs in front of the janitor
+local MOP_RADIUS = 3.6
+local BAG_RANGE = 9
+local BAG_CAPACITY = 6
+local STEP = 0.1 -- progress ticks; clients animate the puddle smoothly in between (PuddleFX)
+
+local mopping = {} -- [player] = true while the mop button is held
+-- hooks: shiftOf(player), onStainCleaned(player), onTrashDisposed(shift, player), notify(player, text)
+local hooks = {}
+
+function CleaningService.SetHooks(h)
+	hooks = h
+end
+
+local function rootOf(player)
+	local c = player.Character
+	return c and c:FindFirstChild("HumanoidRootPart"), c
+end
+
+local function wireMop(tool, player)
+	tool.Activated:Connect(function() mopping[player] = true tool:SetAttribute("Mopping", true) end)
+	local function stop()
+		mopping[player] = nil
+		tool:SetAttribute("Mopping", nil)
+	end
+	tool.Deactivated:Connect(stop)
+	tool.Unequipped:Connect(stop)
+end
+
+local function wireBag(tool, player)
+	tool:SetAttribute("Load", 0)
+	tool:SetAttribute("Capacity", BAG_CAPACITY)
+	local last = 0
+	tool.Activated:Connect(function()
+		local shift = hooks.shiftOf(player)
+		if not shift or shift.ended or os.clock() - last < 0.25 then return end
+		last = os.clock()
+		local root, char = rootOf(player)
+		if not root or char:GetAttribute("Ragdolled") then return end
+		if tool:GetAttribute("Load") >= BAG_CAPACITY then
+			hooks.notify(player, "Bag full! Empty it in the dumpster.")
+			return
+		end
+		local best, bestDist
+		for _, t in ipairs(shift.trashFolder:GetChildren()) do
+			if t:GetAttribute("HeldBy") then continue end -- someone is carrying it
+			local d = (t:GetPivot().Position - root.Position).Magnitude
+			if d <= BAG_RANGE and (not bestDist or d < bestDist) then
+				best, bestDist = t, d
+			end
+		end
+		if best then
+			best:Destroy()
+			tool:SetAttribute("Load", tool:GetAttribute("Load") + 1)
+			Sfx.Play("Pickup", root)
+			hooks.onTrashDisposed(shift, player)
+		end
+	end)
+end
+
+-- Clones the tools into the backpack; called at shift start and on respawn mid-shift.
+function CleaningService.GiveTools(player)
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if not backpack then return end
+	for _, name in ipairs({ "Mop", "TrashBag" }) do
+		if not backpack:FindFirstChild(name) and not (player.Character and player.Character:FindFirstChild(name)) then
+			local tool = ServerStorage.Tools[name]:Clone()
+			if name == "Mop" then wireMop(tool, player) else wireBag(tool, player) end
+			tool.Parent = backpack
+		end
+	end
+end
+
+function CleaningService.TakeTools(player)
+	for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+		if container then
+			for _, name in ipairs({ "Mop", "TrashBag" }) do
+				local t = container:FindFirstChild(name)
+				if t then t:Destroy() end
+			end
+		end
+	end
+	mopping[player] = nil
+end
+
+function CleaningService.EmptyBag(player)
+	local char = player.Character
+	local bag = (char and char:FindFirstChild("TrashBag")) or player.Backpack:FindFirstChild("TrashBag")
+	local load = bag and bag:GetAttribute("Load") or 0
+	if load > 0 then
+		bag:SetAttribute("Load", 0)
+		local root = rootOf(player)
+		if root then Sfx.Play("BagEmptied", root) end
+		hooks.notify(player, "Bag emptied!")
+	end
+end
+
+local function step(dt)
+	for player in pairs(mopping) do
+		local shift = hooks.shiftOf(player)
+		local root, char = rootOf(player)
+		local mop = char and char:FindFirstChild("Mop")
+		if not shift or shift.ended or not root or not mop or char:GetAttribute("Ragdolled") then
+			mopping[player] = nil
+			if mop then mop:SetAttribute("Mopping", nil) end
+			continue
+		end
+		-- the arm swing is drawn by every client (Wobble.client.lua) from the Mopping attribute
+		local head = root.Position + root.CFrame.LookVector * MOP_REACH
+		for stain, info in pairs(shift.stains) do
+			local flat = (stain.Position - head) * Vector3.new(1, 0, 1)
+			if flat.Magnitude <= MOP_RADIUS + info.size.Y / 2 and math.abs(stain.Position.Y - root.Position.Y) < 6 then
+				-- shared dirt per puddle: two janitors on one puddle just finish it faster, it counts once
+				info.dirt = math.max(0, info.dirt - MOP_RATE * dt)
+				stain:SetAttribute("Dirt", math.floor(info.dirt + 0.5))
+				if info.dirt <= 0 then
+					shift.stains[stain] = nil -- removed before anything else, so it can only count once
+					shift.stainsDone += 1
+					stain:SetAttribute("Cleaned", true) -- clients play the fade-out
+					Sfx.Play("StainDing", root) -- hotel desk bell, heard by everyone nearby
+					task.delay(0.7, function() stain:Destroy() end)
+					hooks.onStainCleaned(player)
+				end
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while true do
+		step(task.wait(STEP))
+	end
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+	mopping[p] = nil
+end)
+
+return CleaningService

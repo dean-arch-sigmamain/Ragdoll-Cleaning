@@ -1,0 +1,12 @@
+# Blender autosave backups
+*.blend1
+*.blend2
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store

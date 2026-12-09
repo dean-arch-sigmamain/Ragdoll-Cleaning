@@ -1,0 +1,96 @@
+-- Player save data. If loading fails the player gets temporary data that is never saved,
+-- so a DataStore outage can't overwrite real progress.
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MapConfig = require(ReplicatedStorage.Shared.MapConfig)
+
+local DataService = {}
+local profiles = {} -- [player] = { data, canSave }
+
+local store
+pcall(function()
+	store = DataStoreService:GetDataStore("JanitorData_v1")
+end)
+
+local function default()
+	return {
+		Cash = 0, XP = 0, Level = 1,
+		Highest = 1, -- highest unlocked map index
+		Completed = {}, -- [mapId] = true
+		Best = {}, -- [mapId] = best cleanliness 0-100
+		Stats = { Shifts = 0, Wins = 0, Stains = 0, Trash = 0, Ragdolls = 0 },
+	}
+end
+
+local function reconcile(d)
+	local base = default()
+	if type(d) ~= "table" then return base end
+	for k, v in pairs(base) do
+		if type(d[k]) ~= type(v) then d[k] = v end
+	end
+	for k, v in pairs(base.Stats) do
+		if type(d.Stats[k]) ~= "number" then d.Stats[k] = v end
+	end
+	d.Highest = math.clamp(math.floor(d.Highest), 1, #MapConfig.Order)
+	d.Cash = math.max(0, math.floor(d.Cash))
+	return d
+end
+
+local function retry(fn)
+	for attempt = 1, 3 do
+		local ok, res = pcall(fn)
+		if ok then return true, res end
+		warn(("[DataService] attempt %d failed: %s"):format(attempt, tostring(res)))
+		task.wait(attempt * 2)
+	end
+	return false
+end
+
+local function key(player)
+	return "u_" .. player.UserId
+end
+
+function DataService.Load(player)
+	local data, canSave = nil, false
+	if store then
+		local ok, res = retry(function()
+			return store:GetAsync(key(player))
+		end)
+		if ok then
+			data, canSave = res, true
+		end
+	end
+	if not canSave then
+		warn("[DataService] Using temporary data for " .. player.Name .. " (DataStore unavailable). Progress will not save.")
+	end
+	profiles[player] = { data = reconcile(data), canSave = canSave }
+	return profiles[player].data
+end
+
+function DataService.Get(player)
+	local p = profiles[player]
+	return p and p.data
+end
+
+function DataService.Save(player)
+	local p = profiles[player]
+	if not (p and p.canSave and store) then return end
+	retry(function()
+		store:UpdateAsync(key(player), function()
+			return p.data
+		end)
+	end)
+end
+
+function DataService.Release(player)
+	DataService.Save(player)
+	profiles[player] = nil
+end
+
+function DataService.SaveAll()
+	for player in pairs(profiles) do
+		task.spawn(DataService.Save, player)
+	end
+end
+
+return DataService

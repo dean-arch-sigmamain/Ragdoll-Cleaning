@@ -1,0 +1,148 @@
+-- Comical wobble on every R6 janitor: torso leans on acceleration and turns (springy, overshoots),
+-- head and arms lag behind, an idle sway, and a "bonk" when running into something.
+-- Purely visual: Motor6D.Transform offsets on top of the Animate script, never touching physics,
+-- so movement stays exactly as controllable as before. Each client wobbles all characters itself
+-- (Transform does not replicate), driven by replicated velocity, so both players see it.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local LOCAL_FP_SCALE = 0.35 -- own torso lean in first person moves the camera; keep it gentle
+
+local rigs = {} -- [character] = state
+
+local function spring(s, target, k, c, dt)
+	s.v += (k * (target - s.x) - c * s.v) * dt
+	s.x += s.v * dt
+	return s.x
+end
+
+local function newState(character)
+	local torso = character:FindFirstChild("Torso")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not (torso and root) then return end
+	local function motor(parent, name)
+		local m = parent:FindFirstChild(name)
+		return m and m:IsA("Motor6D") and m or nil
+	end
+	return {
+		root = root,
+		hum = character:FindFirstChildOfClass("Humanoid"),
+		joints = {
+			RootJoint = motor(root, "RootJoint") or motor(root, "Root Hip"),
+			Neck = motor(torso, "Neck"),
+			RS = motor(torso, "Right Shoulder"),
+			LS = motor(torso, "Left Shoulder"),
+		},
+		last = {}, -- [motor] = { base, written }
+		pitch = { x = 0, v = 0 }, roll = { x = 0, v = 0 },
+		head = { x = 0, v = 0 }, arms = { x = 0, v = 0 },
+		prevVel = Vector3.zero, prevYaw = nil, prevSpeed = 0,
+		phase = math.random() * 10,
+		bumpCooldown = 0,
+	}
+end
+
+-- Apply offset on top of whatever the Animator wrote this frame; if nothing animated the joint,
+-- reuse the base we saw last time so offsets never accumulate.
+local function apply(st, m, offset)
+	if not m then return end
+	local rec = st.last[m]
+	local base = m.Transform
+	if rec and base == rec.written then base = rec.base end
+	local written = base * offset
+	m.Transform = written
+	st.last[m] = { base = base, written = written }
+end
+
+local function bonk(root)
+	local s = Instance.new("Sound")
+	s.SoundId = "rbxasset://sounds/ouch.ogg"
+	s.Volume = 0.35
+	s.PlaybackSpeed = 1.3 + math.random() * 0.3
+	s.Parent = root
+	s:Play()
+	game:GetService("Debris"):AddItem(s, 2)
+end
+
+local function step(character, st, dt, t)
+	if character:GetAttribute("Ragdolled") or not st.hum or st.hum.Health <= 0 then return end
+	local root = st.root
+	local cf = root.CFrame
+	local vel = root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+	local speed = vel.Magnitude
+	local accel = (vel - st.prevVel) / dt
+	st.prevVel = vel
+	local localAcc = cf:VectorToObjectSpace(accel)
+	local _, yaw = cf:ToEulerAnglesYXZ()
+	local yawRate = 0
+	if st.prevYaw then
+		yawRate = (yaw - st.prevYaw + math.pi) % (2 * math.pi) - math.pi
+		yawRate /= dt
+	end
+	st.prevYaw = yaw
+
+	-- bump: was running, intends to keep going, but speed collapsed (hit furniture or a wall)
+	st.bumpCooldown -= dt
+	local moving = st.hum.MoveDirection.Magnitude > 0.5
+	if st.bumpCooldown <= 0 and moving and st.prevSpeed > 12 and speed < st.prevSpeed * 0.35 then
+		st.pitch.v -= 9 -- snap the torso backwards
+		st.head.v += 10
+		st.arms.v += 14
+		st.bumpCooldown = 0.6
+		bonk(root)
+	end
+	st.prevSpeed = speed
+
+	local speedK = math.clamp(speed / 16, 0, 1)
+	-- targets (radians): lean back when speeding up, forward when braking; lean out of sharp turns
+	local pitchT = math.clamp(-localAcc.Z * 0.012, -0.35, 0.35) + math.sin(t * 1.7 + st.phase) * 0.03 * (1 - speedK)
+	local rollT = math.clamp(-yawRate * speedK * 0.12, -0.4, 0.4)
+		+ math.sin(t * 9 + st.phase) * 0.07 * speedK -- waddle
+		+ math.sin(t * 2.1 + st.phase) * 0.04 * (1 - speedK) -- idle sway
+	-- underdamped springs so it overshoots and wobbles back
+	local pitch = spring(st.pitch, pitchT, 90, 7, dt)
+	local roll = spring(st.roll, rollT, 70, 6, dt)
+	local head = spring(st.head, -pitch * 0.8 + math.sin(t * 3.1 + st.phase) * 0.05, 120, 6, dt)
+	local arms = spring(st.arms, math.abs(roll) * 1.5 + speedK * 0.15 + math.abs(yawRate) * 0.04, 60, 5, dt)
+
+	local scale = 1
+	if character == Players.LocalPlayer.Character and Players.LocalPlayer.CameraMode == Enum.CameraMode.LockFirstPerson then
+		scale = LOCAL_FP_SCALE
+	end
+	local j = st.joints
+	-- R6 RootJoint frame: X right, Y forward, Z up (Motor6D C0 is rotated -90 about X)
+	apply(st, j.RootJoint, CFrame.Angles(pitch * scale, roll * scale, 0))
+	apply(st, j.Neck, CFrame.Angles(head * scale, 0, -roll * 0.6 * scale))
+	-- shoulder X axis points along the body (mirrored per side), so the same sign flops both arms
+	-- out sideways; a little Z adds a lagging swing
+	apply(st, j.RS, CFrame.Angles(-arms * 0.6, 0, roll * 0.3))
+	apply(st, j.LS, CFrame.Angles(-arms * 0.6, 0, roll * 0.3))
+end
+
+local function track(character)
+	task.defer(function()
+		character:WaitForChild("HumanoidRootPart", 5)
+		character:WaitForChild("Torso", 5)
+		if character.Parent then rigs[character] = newState(character) end
+	end)
+end
+
+local function hookPlayer(p)
+	p.CharacterAdded:Connect(track)
+	if p.Character then track(p.Character) end
+end
+Players.PlayerAdded:Connect(hookPlayer)
+for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+
+RunService.PreSimulation:Connect(function(dt)
+	if dt <= 0 then return end
+	dt = math.min(dt, 1 / 20)
+	local t = os.clock()
+	for character, st in pairs(rigs) do
+		if not character.Parent then
+			rigs[character] = nil
+		elseif st then
+			step(character, st, dt, t)
+		end
+	end
+end)

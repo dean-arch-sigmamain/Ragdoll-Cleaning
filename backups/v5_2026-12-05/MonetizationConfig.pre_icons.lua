@@ -1,0 +1,65 @@
+-- Every Robux item in one place. Ids are 0 until the owner creates the pass/product in the
+-- Creator Dashboard (Monetization > Passes / Developer Products) and pastes the real id here.
+-- Icon = image made by tools/blender_icons2d.py (PNG in assets/icons, also use it as the pass/product icon on the dashboard).
+-- Id 0 = not configured: the shop shows it as "Coming soon" and the server refuses to prompt it.
+-- Nothing here may affect cleaning, the timer or map unlocks (no pay-to-win, no progression skips).
+local M = {}
+
+-- Perk = one line on the pass card; Benefits = the full list (shop details). Every benefit is cosmetic
+-- or convenience and is granted by the server (MonetizationService / CosmeticsService).
+M.GamePasses = {
+	VIP = { Id = 0, Icon = "rbxassetid://86503217222376", Name = "VIP Janitor", Perk = "Gold VIP tag over your head + gold [VIP] chat tag",
+		Benefits = { "Gold VIP tag above your janitor", "Gold [VIP] tag in front of your chat messages" } },
+	CosmeticSlots = { Id = 0, Icon = "rbxassetid://130424796300438", Name = "Extra Cosmetic Slots", Perk = "Save 4 outfits instead of 1 and swap in one tap",
+		Benefits = { "4 saved outfit slots in the Style Room (free: 1)", "Wear a whole saved look with one tap" } },
+	ExclusivePack = { Id = 0, Icon = "rbxassetid://127129345418554", Name = "Exclusive Janitor Pack", Perk = "Tuxedo Janitor outfit + Top Hat + Royal Mop skin",
+		Benefits = { "Tuxedo Janitor outfit (Epic)", "Top Hat (Epic)", "Royal Mop skin (Epic)" } },
+	ExtraEmotes = { Id = 0, Icon = "rbxassetid://140036571011475", Name = "Extra Emotes", Perk = "3 extra emotes: Mop Twirl, Noodle Dance, Victory Flex",
+		Benefits = { "Mop Twirl, Noodle Dance and Victory Flex emotes", "Everyone keeps the free Wave emote" } },
+}
+
+-- Saved outfit slots in the Style Room (CosmeticSlots pass raises the limit).
+M.OutfitSlots = { Free = 1, Pass = 4 }
+
+-- Emotes (EMOTES button in the lobby). Played by Wobble.client.lua on every client, so all players
+-- see them; the server checks ownership. Order = button order.
+M.Emotes = {
+	{ Key = "Wave", Name = "Wave", Icon = "👋", Seconds = 2.2 },
+	{ Key = "MopTwirl", Name = "Mop Twirl", Icon = "🌀", Seconds = 2.4, Pass = "ExtraEmotes" },
+	{ Key = "NoodleDance", Name = "Noodle Dance", Icon = "🍜", Seconds = 3, Pass = "ExtraEmotes" },
+	{ Key = "VictoryFlex", Name = "Victory Flex", Icon = "💪", Seconds = 2.4, Pass = "ExtraEmotes" },
+}
+function M.Emote(key)
+	for _, e in ipairs(M.Emotes) do
+		if e.Key == key then return e end
+	end
+end
+
+M.Products = {
+	CashSmall = { Id = 0, Icon = "rbxassetid://140034198980953", Name = "Pile of Cash", Type = "Cash", Amount = 500 },
+	CashLarge = { Id = 0, Icon = "rbxassetid://135317061483297", Name = "Bag of Cash", Type = "Cash", Amount = 1500 },
+	XPBoost = { Id = 0, Icon = "rbxassetid://104767989335283", Name = "XP Boost 30 min", Type = "XPBoost", Minutes = 30 }, -- x2 XP only; unlocks still need 90%
+	StyleBundle = { Id = 0, Icon = "rbxassetid://116611867108361", Name = "Style Bundle", Type = "Bundle", Items = { "BubbleTrail", "NeonBucket", "GoldenMop" } },
+	ExtraTime = { Id = 0, Icon = "rbxassetid://99733304655703", Name = "Extra Time", Type = "ExtraTime", Seconds = 60 }, -- adds time to the whole shift (everyone)
+	ClearCrate = { Id = 0, Icon = "rbxassetid://83077391358589", Name = "Clear Crate", Type = "Crate", DuplicateCash = 150,
+		-- shown to players before buying
+		Pool = { { Item = "RubberDuckHat", Weight = 40 }, { Item = "SqueegeePack", Weight = 35 }, { Item = "BubbleTrail", Weight = 20 }, { Item = "GoldenMop", Weight = 5 } } },
+}
+
+M.XPBoostMultiplier = 2
+
+-- Extra shift time bought with in-game cash. Extends the shared timer for the whole party.
+-- MaxPerShift counts cash and Robux purchases together.
+M.ExtraTime = { Seconds = 60, Cash = 150, MaxPerShift = 3 }
+
+-- Cosmetics live in CosmeticsConfig (slots, rarity, looks, how to unlock). Shop tabs:
+M.Categories = { "Janitor Cosmetics", "Outfits", "Accessories", "Gamepasses", "Currency" }
+M.Cosmetics = require(script.Parent.CosmeticsConfig).Items
+
+function M.ProductById(id)
+	for key, p in pairs(M.Products) do
+		if p.Id ~= 0 and p.Id == id then return key, p end
+	end
+end
+
+return M
